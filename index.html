@@ -6525,10 +6525,7 @@ function renderSurveyList() {
 let _svEdit = null;
 function openSurveyEditor(sv) {
   _svEdit = sv ? JSON.parse(JSON.stringify(sv)) : { id: 'sv' + Date.now(), title: '', items: [], limitMin: 0 };
-  renderSurveyEditor();
-  openModal('#modalWsEntry');
-  closeModal('#modalWsEntry');
-  /* 用临时浮层编辑：复用 survey play 弹层做编辑器 */
+  /* 复用问卷弹层作为编辑器 */
   $('#spTitle').textContent = sv ? '编 辑 问 卷' : '新 建 问 卷';
   renderSurveyEditorBody();
   openModal('#modalSurveyPlay');
@@ -6702,7 +6699,7 @@ function renderWheelTab(body) {
     <div class="ws-mini"><button class="btn ghost" id="wpSave">存为我的转盘</button><button class="btn solid" id="wpSend">发到聊天</button></div>
     <div class="ws-sec">我的转盘</div><div class="ws-list" id="wpMine"></div>
     <div class="ws-sec">TA 的转盘（随机时间随机发来）</div><div class="ws-list" id="wpTa"></div>
-    <div class="ws-mini"><button class="btn ghost" id="wpNew">＋ 新建转盘</button></div>`;
+    <div class="ws-mini"><button class="btn ghost" id="wpNew">＋ 新建我的</button><button class="btn ghost" id="wpNewTa">＋ 新建 TA 的</button></div>`;
   $('#wpGen').addEventListener('click', () => {
     const a = Math.round(+$('#wpFrom').value) || 0, b = Math.round(+$('#wpTo').value) || 0;
     if (a === b) { toast('两个数字不能一样'); return; }
@@ -6716,7 +6713,8 @@ function renderWheelTab(body) {
     DB.workshop.wheels.mine.push({ id: 'w' + Date.now(), name: `${a} 到 ${b}`, opts });
     saveDB(); renderWheelTab(body); toast('已存为我的转盘');
   });
-  $('#wpNew').addEventListener('click', () => openWheelCreator());
+  $('#wpNew').addEventListener('click', () => openWheelCreator('mine'));
+  $('#wpNewTa').addEventListener('click', () => openWheelCreator('ta'));
   renderWheelLists();
 }
 function renderWheelLists() {
@@ -6726,14 +6724,16 @@ function renderWheelLists() {
     : `<div class="ws-empty">暂无</div>`;
   $('#wpMine').innerHTML = fmt(DB.workshop.wheels.mine);
   $('#wpTa').innerHTML = fmt(DB.workshop.wheels.ta);
-  [['#wpMine', DB.workshop.wheels.mine, 'mine'], ['#wpTa', DB.workshop.wheels.ta, 'ta']].forEach(([sel, arr]) => {
-    $(sel).querySelectorAll('[data-wsend]').forEach(b => b.addEventListener('click', () => sendWheel(arr[+b.dataset.wsend])));
+  [['#wpMine', DB.workshop.wheels.mine, 'mine'], ['#wpTa', DB.workshop.wheels.ta, 'ta']].forEach(([sel, arr, side]) => {
+    $(sel).querySelectorAll('[data-wsend]').forEach(b => b.addEventListener('click', () => sendWheel(arr[+b.dataset.wsend], false, side)));
     $(sel).querySelectorAll('[data-wdel]').forEach(b => b.addEventListener('click', () => { arr.splice(+b.dataset.wdel, 1); saveDB(); renderWheelLists(); }));
   });
 }
-function openWheelCreator() {
+let _wheelCreatorSide = 'mine';
+function openWheelCreator(side) {
+  _wheelCreatorSide = side === 'ta' ? 'ta' : 'mine';
   _svEdit = { id: 'w' + Date.now(), name: '', opts: [] };
-  $('#spTitle').textContent = '新 建 转 盘';
+  $('#spTitle').textContent = _wheelCreatorSide === 'ta' ? '新 建 TA 的 转 盘' : '新 建 我 的 转 盘';
   $('#spBody').innerHTML = `
     <div class="ws-form">
       <label>转盘名字</label><input type="text" id="wcName" maxlength="16" placeholder="比如：今晚吃什么">
@@ -6749,29 +6749,33 @@ function openWheelCreator() {
   $('#wcSave').addEventListener('click', () => {
     const opts = $('#wcOpts').value.split('\n').map(x => x.trim()).filter(Boolean);
     if (opts.length < 2) { toast('至少两个选项'); return; }
-    DB.workshop.wheels[_wsSide].push({ id: 'w' + Date.now(), name: $('#wcName').value.trim() || '小转盘', opts });
+    DB.workshop.wheels[_wheelCreatorSide].push({ id: 'w' + Date.now(), name: $('#wcName').value.trim() || '小转盘', opts });
     saveDB(); closeModal('#modalSurveyPlay'); renderWheelLists(); toast('已保存');
   });
   $('#wcSend').addEventListener('click', () => {
     const opts = $('#wcOpts').value.split('\n').map(x => x.trim()).filter(Boolean);
     if (opts.length < 2) { toast('至少两个选项'); return; }
     closeModal('#modalSurveyPlay');
-    sendWheel({ name: $('#wcName').value.trim() || '小转盘', opts }, true);
+    sendWheel({ name: $('#wcName').value.trim() || '小转盘', opts }, true, _wheelCreatorSide);
   });
+  openModal('#modalSurveyPlay');
 }
 function sendPresetWheel(direct) {
   const p = DB.workshop.preset;
   const opts = []; for (let i = p.from; i <= p.to; i++) opts.push(String(i));
   sendWheel({ name: `${p.from} - ${p.to}`, opts }, direct);
 }
-function sendWheel(w, noToast) {
-  pushChat({ from: 'me', kind: 'wheel', ts: Date.now(), data: { name: w.name, opts: w.opts.slice(), result: null } });
+function sendWheel(w, noToast, side) {
+  const from = side === 'ta' ? 'ta' : 'me';
+  pushChat({ from, kind: 'wheel', ts: Date.now(), data: { name: w.name, opts: w.opts.slice(), result: null } });
   saveDB();
   if (current === 'chat') { renderChat(); scrollChatBottom(); }
-  if (!noToast) toast('转盘已发给 TA，TA 会随机转');
-  /* TA 随机时间转 */
-  DB.workshop.wheelReplyAt = Date.now() + 20000 + Math.random() * 1000 * 60 * 40;
-  saveDB();
+  if (!noToast) toast(from === 'me' ? '转盘已发给 TA，TA 会随机转' : 'TA 的转盘已发到聊天');
+  /* 我发的转盘由 TA 随机时间转 */
+  if (from === 'me') {
+    DB.workshop.wheelReplyAt = Date.now() + 20000 + Math.random() * 1000 * 60 * 40;
+    saveDB();
+  }
 }
 function wsTaWheelTick() {
   const pool = DB.workshop.wheels.ta;
