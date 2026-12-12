@@ -2422,8 +2422,24 @@ body.sorting .widget:nth-child(2) { animation-delay: .4s; }
 @media (min-width: 561px) {
   .tabbar { border-radius: 20px 20px 0 0; }
 }
+/* 手机轻量渲染：避免大面积模糊、实时毛玻璃与装饰动画叠加造成闪烁/掉帧 */
+@media (pointer: coarse) {
+  .glow { filter: none; mix-blend-mode: normal; animation: none; }
+  .glow.g1 { opacity: .42; }
+  .glow.g2 { opacity: .32; }
+  .glow.g3 { opacity: .48; }
+  .topbar, .topbar::before,
+  .home-link svg, .homelink-img,
+  .minus-bg::before, .minus-bg::after, .minus-snow, .minus-tip { animation: none !important; }
+  .app-ico, .minus-tip, .widget, .chat-head, .chat-input, .day-card,
+  .dv-panel, .ws-card, .cw-card, .modal-box, .call-box, .video-box {
+    backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  }
+  .app-ico { background: linear-gradient(155deg, rgba(255,255,255,.62), rgba(255,255,255,.28)); }
+  .minus-tip, .widget, .chat-head, .chat-input { background: rgba(255,255,255,.82); }
+}
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .15s !important; }
+  *, *::before, *::after { animation: none !important; transition-duration: .15s !important; }
 }
 </style>
 <style id="bubbleUserCSS"></style>
@@ -3824,6 +3840,9 @@ const TAB_META = {
 
 /* ---------------- 数据库 ---------------- */
 const DB_KEY = 'snowphone_v1';
+const LEGACY_PHRASE_TEXTS = ['嗯，我在。', '好呀。', '我也想你。', '晚安，做个好梦。', '记得吃热的，不许糊弄。', '冷的话就把手揣进兜里。', '多穿一件，围巾也带上。', '抱一下。', '想我几分？我想你十分。', '早呀，记得吃早饭。', '乖，早点休息。', '我在听，慢慢说。', '怎么啦，谁惹你了？', '等下就回去，给你带热奶茶。', '爱你，比昨天多一点。', '没事，有我呢。', '真好看。', '下次一起去。'];
+const LEGACY_STATUS_TEXTS = ['在发呆', '在听歌', '在等雪停', '在小憩', '在想你', '在喝热可可', '在散步', '在写日记'];
+const LEGACY_MOMENT_TEXTS = ['今天的雪下得很认真，你那边呢？', '路过奶茶店，想起你说过，冬天要喝热的。', '今天也要好好生活，慢慢相遇。'];
 let DB;
 function defaultDB() {
   return {
@@ -3835,11 +3854,7 @@ function defaultDB() {
       countTargetDate: Date.now() + 864e5 * 100, /* 倒数日目标日默认 100 天后 */
     },
     chats: [],
-    moments: [
-      { by: 'ta', text: '今天的雪下得很认真，你那边呢？', ts: Date.now() - 864e5 * 2, likes: ['小雪', '森林', '阿吉'], img: [], comments: [{ by: 'me', text: '也在下，想你了', name: '我' }, { by: 'ta', text: '那我们隔空一起看', name: 'TA' }] },
-      { by: 'ta', text: '路过奶茶店，想起你说过，冬天要喝热的。', ts: Date.now() - 864e5, likes: ['妈妈', '小雪'], img: [], comments: [{ by: 'ta', text: '所以帮你带了一杯', name: 'TA' }] },
-      { by: 'me', text: '今天也要好好生活，慢慢相遇。', ts: Date.now() - 36e5 * 5, likes: ['我', 'TA', '阿吉', '妈妈'], img: [], comments: [{ by: 'ta', text: '乖，抱一下', name: 'TA' }] },
-    ],
+    moments: [],
     stats: { calls: [], videos: [], pats: 0, draws: 0, msgsSent: 0, msgsRecv: 0 },
     letters: [],
     favBox: {
@@ -3851,19 +3866,12 @@ function defaultDB() {
     album: { myName: '我的', photos: [] },
     collections: [],
     customStickers: { mine: [], ta: [], public: [] },
-    phrases: [
-      '嗯，我在。', '好呀。', '我也想你。', '晚安，做个好梦。',
-      '记得吃热的，不许糊弄。', '冷的话就把手揣进兜里。', '多穿一件，围巾也带上。',
-      '抱一下。', '想我几分？我想你十分。', '早呀，记得吃早饭。',
-      '乖，早点休息。', '我在听，慢慢说。', '怎么啦，谁惹你了？',
-      '等下就回去，给你带热奶茶。', '爱你，比昨天多一点。', '没事，有我呢。',
-      '真好看。', '下次一起去。',
-    ].map((t, i) => ({ id: 'p' + i, text: t, ts: Date.now() - i * 1000, used: 0 })),
+    phrases: [],
     tabOrder: ['home', 'chat', 'moments', 'data'],
     widgetOrder: ['letter', 'number', 'phrases'],
     unread: 0,
-    phraseStatus: ['在发呆', '在听歌', '在等雪停', '在小憩', '在想你', '在喝热可可', '在散步', '在写日记']
-      .map((t, i) => ({ id: 's' + i, text: t })),
+    phraseStatus: [],
+    contentRev: 2,
     taStatusRot: { text: '', nextAt: 0 },
     workshop: {
       surveys: { mine: [], ta: [] },
@@ -3912,10 +3920,19 @@ function loadDB() {
         if (parsed[k] !== null && parsed[k] !== undefined) patch[k] = parsed[k];
       });
       DB = Object.assign(dft, patch);
-      /* 字段兼容：phrases 缺失才补预置（用户删光=空库，尊重用户） */
-      if (!Array.isArray(DB.phrases)) DB.phrases = dft.phrases;
+      /* 字段兼容：字卡与状态默认空库，尊重用户维护的内容 */
+      if (!Array.isArray(DB.phrases)) DB.phrases = [];
+      if (!Array.isArray(DB.phraseStatus)) DB.phraseStatus = [];
+      if (!Array.isArray(DB.moments)) DB.moments = [];
+      /* 一次性移除旧版预置内容；用户自己添加的字卡、状态和朋友圈保持不变 */
+      if (DB.contentRev !== 2) {
+        DB.phrases = DB.phrases.filter(p => !p || !LEGACY_PHRASE_TEXTS.includes(p.text));
+        DB.phraseStatus = DB.phraseStatus.filter(s => !s || !LEGACY_STATUS_TEXTS.includes(s.text));
+        DB.moments = DB.moments.filter(m => !m || !LEGACY_MOMENT_TEXTS.includes(m.text));
+        if (DB.taStatusRot && LEGACY_STATUS_TEXTS.includes(DB.taStatusRot.text)) DB.taStatusRot.text = '';
+        DB.contentRev = 2;
+      }
       /* 状态分组 / 顶栏与聊天头部自定义（v9） */
-      if (!Array.isArray(DB.phraseStatus)) DB.phraseStatus = dft.phraseStatus;
       if (!DB.taStatusRot || typeof DB.taStatusRot !== 'object') DB.taStatusRot = { text: '', nextAt: 0 };
       if (typeof DB.chatHeadText !== 'string') DB.chatHeadText = '';
       if (!DB.topbarUI || typeof DB.topbarUI !== 'object') DB.topbarUI = { name: '', text: '', bgColor: '', bgImg: '' };
@@ -4115,7 +4132,8 @@ function toast(msg, actionText, actionFn) {
 
 /* ---------------- 雪花画布 ---------------- */
 const cvs = $('#snow'), ctx = cvs.getContext('2d');
-let W = 0, H = 0, flakes = [], bursts = [], tSec = 0, last = performance.now();
+const coarsePointer = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+let W = 0, H = 0, flakes = [], bursts = [], tSec = 0, last = performance.now(), lastPaint = 0, resizeTimer = 0;
 const sprite = document.createElement('canvas');
 sprite.width = sprite.height = 64;
 (() => {
@@ -4128,22 +4146,30 @@ sprite.width = sprite.height = 64;
   s.fillStyle = g; s.fillRect(0, 0, 64, 64);
 })();
 function resize() {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const oldW = W, oldH = H;
+  const dpr = Math.min(coarsePointer ? 1.25 : 1.75, window.devicePixelRatio || 1);
   W = window.innerWidth; H = window.innerHeight;
-  cvs.width = W * dpr; cvs.height = H * dpr;
+  cvs.width = Math.round(W * dpr); cvs.height = Math.round(H * dpr);
   cvs.style.width = W + 'px'; cvs.style.height = H + 'px';
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  buildFlakes();
+  if (!flakes.length || !oldW || !oldH) buildFlakes();
+  else {
+    // 地址栏伸缩时保留雪花位置，避免整屏雪花反复重置产生闪烁
+    const sx = W / oldW, sy = H / oldH;
+    for (const f of flakes) { f.x *= sx; f.y *= sy; }
+  }
+}
+function queueResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resize, 180);
 }
 function buildFlakes() {
   const on = DB.settings.snow;
-  // 雪花数降级：低端设备只保留更少粒子，避免卡顿
-  const isCoarse = window.matchMedia && matchMedia('(pointer: coarse)').matches;
-  const divisor = isCoarse ? 22000 : 13000;
-  const n = on ? Math.max(28, Math.min(80, Math.round(W * H / divisor))) : 0;
+  const divisor = coarsePointer ? 34000 : 16000;
+  const n = on ? Math.max(coarsePointer ? 16 : 28, Math.min(coarsePointer ? 44 : 72, Math.round(W * H / divisor))) : 0;
   flakes = Array.from({ length: n }, () => ({
     x: Math.random() * W, y: Math.random() * H,
-    r: 1.6 + Math.random() * 5.4,
+    r: coarsePointer ? 1.4 + Math.random() * 3.8 : 1.6 + Math.random() * 5.4,
     vy: 16 + Math.random() * 40,
     amp: .15 + Math.random() * .5,
     sw: .5 + Math.random() * 1.2,
@@ -4158,9 +4184,14 @@ function burst(x, y) {
   });
 }
 function frame(now) {
-  // 页面不可见时跳过绘制（避免后台帧率/电量损耗/唤醒后白屏）
-  if (document.hidden) { last = now; requestAnimationFrame(frame); return; }
-  const dt = Math.min(.05, (now - last) / 1000); last = now; tSec += dt;
+  requestAnimationFrame(frame);
+  if (document.hidden) { last = now; return; }
+  // 手机雪花限制为 30fps，减少 GPU 持续占用
+  const interval = coarsePointer ? 1000 / 30 : 1000 / 60;
+  if (now - lastPaint < interval - 1) return;
+  const dt = Math.min(.08, (now - last) / 1000); last = now; lastPaint = now;
+  if (!flakes.length && !bursts.length) { updateCursor(); return; }
+  tSec += dt;
   ctx.clearRect(0, 0, W, H);
   for (const f of flakes) {
     f.y += f.vy * dt; f.x += Math.sin(tSec * f.sw + f.ph) * f.amp;
@@ -4178,9 +4209,9 @@ function frame(now) {
   }
   ctx.globalAlpha = 1;
   updateCursor();
-  requestAnimationFrame(frame);
 }
-window.addEventListener('resize', resize);
+window.addEventListener('resize', queueResize, { passive: true });
+window.addEventListener('orientationchange', () => { clearTimeout(resizeTimer); resize(); }, { passive: true });
 resize();
 requestAnimationFrame(frame);
 
@@ -4201,13 +4232,21 @@ function onPointer(e) {
 }
 window.addEventListener('pointermove', onPointer, { passive: true });
 window.addEventListener('pointerdown', onPointer, { passive: true });
+let cursorX = -999, cursorY = -999, cursorHX = -999, cursorHY = -999, cursorOpacity = -1, haloOpacity = -1;
 function updateCursor() {
-  if (!DB.settings.glow) { dot.style.opacity = 0; halo.style.opacity = 0; return; }
+  // 触屏不运行自定义光标，避免每一帧写样式
+  if (!isFine || !DB.settings.glow) {
+    if (cursorOpacity !== 0) { dot.style.opacity = 0; halo.style.opacity = 0; cursorOpacity = haloOpacity = 0; }
+    return;
+  }
   hx += (tx - hx) * .13; hy += (ty - hy) * .13;
-  dot.style.transform = `translate(${tx}px, ${ty}px)`;
-  halo.style.transform = `translate(${hx}px, ${hy}px)`;
-  dot.style.opacity = isFine && haloVisible ? 1 : 0;
-  halo.style.opacity = haloVisible ? 1 : 0;
+  const dx = Math.round(tx * 2) / 2, dy = Math.round(ty * 2) / 2;
+  const chx = Math.round(hx * 2) / 2, chy = Math.round(hy * 2) / 2;
+  if (dx !== cursorX || dy !== cursorY) { dot.style.transform = `translate(${dx}px, ${dy}px)`; cursorX = dx; cursorY = dy; }
+  if (chx !== cursorHX || chy !== cursorHY) { halo.style.transform = `translate(${chx}px, ${chy}px)`; cursorHX = chx; cursorHY = chy; }
+  const dOp = haloVisible ? 1 : 0, hOp = haloVisible ? 1 : 0;
+  if (dOp !== cursorOpacity) { dot.style.opacity = dOp; cursorOpacity = dOp; }
+  if (hOp !== haloOpacity) { halo.style.opacity = hOp; haloOpacity = hOp; }
 }
 
 /* ---------------- 外观应用（Task#9） ---------------- */
