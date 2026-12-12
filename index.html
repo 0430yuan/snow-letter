@@ -2424,17 +2424,13 @@ body.sorting .widget:nth-child(2) { animation-delay: .4s; }
 }
 /* 手机轻量渲染：避免大面积模糊、实时毛玻璃与装饰动画叠加造成闪烁/掉帧 */
 @media (pointer: coarse) {
-  .glow { filter: none; mix-blend-mode: normal; animation: none; }
-  .glow.g1 { opacity: .42; }
-  .glow.g2 { opacity: .32; }
-  .glow.g3 { opacity: .48; }
-  .topbar, .topbar::before,
-  .home-link svg, .homelink-img,
+  /* 极简手机模式：静态雪点背景保留，停止所有持续装饰动画与实时模糊 */
+  #snow, .glow { display: none !important; }
+  *, *::before, *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  .page.active > *, .topbar, .topbar::before,
+  .home-link svg, .homelink-img, .avatar-ring::before, .home-status .dot, .inc-ava, .inc-type,
+  .pendant-layer.on .pendant-string, .pendant-body.swing, .pendant-body.swing > *,
   .minus-bg::before, .minus-bg::after, .minus-snow, .minus-tip { animation: none !important; }
-  .app-ico, .minus-tip, .widget, .chat-head, .chat-input, .day-card,
-  .dv-panel, .ws-card, .cw-card, .modal-box, .call-box, .video-box {
-    backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
-  }
   .app-ico { background: linear-gradient(155deg, rgba(255,255,255,.62), rgba(255,255,255,.28)); }
   .minus-tip, .widget, .chat-head, .chat-input { background: rgba(255,255,255,.82); }
 }
@@ -3920,12 +3916,13 @@ function loadDB() {
         if (parsed[k] !== null && parsed[k] !== undefined) patch[k] = parsed[k];
       });
       DB = Object.assign(dft, patch);
+      const needsContentReset = DB.contentRev !== 2;
       /* 字段兼容：字卡与状态默认空库，尊重用户维护的内容 */
       if (!Array.isArray(DB.phrases)) DB.phrases = [];
       if (!Array.isArray(DB.phraseStatus)) DB.phraseStatus = [];
       if (!Array.isArray(DB.moments)) DB.moments = [];
       /* 一次性移除旧版预置内容；用户自己添加的字卡、状态和朋友圈保持不变 */
-      if (DB.contentRev !== 2) {
+      if (needsContentReset) {
         DB.phrases = DB.phrases.filter(p => !p || !LEGACY_PHRASE_TEXTS.includes(p.text));
         DB.phraseStatus = DB.phraseStatus.filter(s => !s || !LEGACY_STATUS_TEXTS.includes(s.text));
         DB.moments = DB.moments.filter(m => !m || !LEGACY_MOMENT_TEXTS.includes(m.text));
@@ -4053,7 +4050,8 @@ function loadDB() {
       const allW = ['letter', 'number', 'phrases'];
       DB.widgetOrder = (Array.isArray(DB.widgetOrder) ? DB.widgetOrder : []).filter(k => allW.includes(k));
       allW.forEach(k => { if (!DB.widgetOrder.includes(k)) DB.widgetOrder.push(k); });
-      saveDB();
+      // 普通启动不再重复序列化整个数据库；只有预置内容迁移需要立即落盘
+      if (needsContentReset) saveDB();
       return;
     }
   } catch (e) {
@@ -4164,7 +4162,8 @@ function queueResize() {
   resizeTimer = setTimeout(resize, 180);
 }
 function buildFlakes() {
-  const on = DB.settings.snow;
+  // 手机使用静态雪点背景，不运行 Canvas 粒子动画
+  const on = DB.settings.snow && !coarsePointer;
   const divisor = coarsePointer ? 34000 : 16000;
   const n = on ? Math.max(coarsePointer ? 16 : 28, Math.min(coarsePointer ? 44 : 72, Math.round(W * H / divisor))) : 0;
   flakes = Array.from({ length: n }, () => ({
@@ -4178,6 +4177,7 @@ function buildFlakes() {
   }));
 }
 function burst(x, y) {
+  if (coarsePointer) return;
   for (let i = 0; i < 28; i++) bursts.push({
     x, y, vx: (Math.random() - .5) * 110, vy: -(26 + Math.random() * 96),
     r: 1.4 + Math.random() * 3.4, life: 1, decay: .5 + Math.random() * .45,
@@ -4213,7 +4213,7 @@ function frame(now) {
 window.addEventListener('resize', queueResize, { passive: true });
 window.addEventListener('orientationchange', () => { clearTimeout(resizeTimer); resize(); }, { passive: true });
 resize();
-requestAnimationFrame(frame);
+if (!coarsePointer) requestAnimationFrame(frame);
 
 /* ---------------- 自定义光标 ---------------- */
 const dot = $('#cursorDot'), halo = $('#cursorHalo');
@@ -9653,23 +9653,12 @@ $('#dioImportOk')?.addEventListener('click', () => {
   setTimeout(() => location.reload(), 800);
 });
 
-/* ---------------- 初始化 ---------------- */
+/* ---------------- 初始化：首屏优先，其他页面按需渲染 ---------------- */
 applyAppearance();
 ensureSettings();
 updateMomentsNotif();
 renderTabs();
 renderHome();
-renderChat();
-renderPhrases();
-renderCallBase(); renderCallActions();
-renderVideoBase(); renderVideoActions();
-renderMoments();
-renderData();
-scheduleAllProActive(true);
-scheduleTaIncomingCall(true);
-scheduleTaFavTick(true);
-tickTaStatus();
-renderTopbar(); renderChatHead();
 applyDivineStyle();
 applySnowBtn();
 applyPendant();
@@ -9678,6 +9667,13 @@ if (DB.appearance.snowBtnImg) {
   sp.classList.add('has');
   sp.innerHTML = `<img class="snow-img" src="${DB.appearance.snowBtnImg}" alt="">`;
 }
+// 非关键任务延后到首帧之后，避免打开页面时主线程被一次性占满
+requestAnimationFrame(() => setTimeout(() => {
+  scheduleAllProActive(true);
+  scheduleTaIncomingCall(true);
+  scheduleTaFavTick(true);
+  tickTaStatus();
+}, 0));
 </script>
 </body>
 </html>
