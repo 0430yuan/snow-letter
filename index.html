@@ -4507,6 +4507,13 @@ setInterval(() => { if (!document.hidden && current === 'home') { const e = $('#
 /* ---------------- 聊天 ---------------- */
 let deck = shuffle([...MESSAGES.keys()]);
 let typingEl = null;
+function isTaTyping() {
+  return !!(DB.taTypingUntil && Date.now() < DB.taTypingUntil);
+}
+function restoreTyping() {
+  if (isTaTyping()) showTyping();
+  else removeTyping();
+}
 
 function chatRowsHTML() {
   let html = '';
@@ -4560,6 +4567,7 @@ function renderChat() {
   $$('#chatScroll [data-ws]').forEach(el => {
     el.addEventListener('click', () => openWsMsg(+el.dataset.ws));
   });
+  restoreTyping();
   const sc = $('#chatScroll');
   sc.scrollTop = sc.scrollHeight;
 }
@@ -4991,6 +4999,7 @@ function pickPhrase() {
   return ph;
 }
 let replyTimer = null;
+let typingTimer = null;
 function scheduleTaReply() {
   const s = (DB.settings && DB.settings.chat) || {};
   const minN = s.replyMinCount || 1;
@@ -5002,6 +5011,8 @@ function scheduleTaReply() {
   const typingDelay = Math.min(replyDelay * 0.6, 1500);
   /* 记录到期时间：页面切后台 setTimeout 被冻结时，由 watchdog 在回前台后补发 */
   DB.taReplyAt = Date.now() + replyDelay;
+  /* 输入状态也持久化：重绘聊天、切页、刷新后都恢复，不再只依赖临时 DOM */
+  DB.taTypingUntil = DB.taReplyAt;
   saveDB();
   clearTimeout(replyTimer);
   replyTimer = setTimeout(() => {
@@ -5018,7 +5029,10 @@ function scheduleTaReply() {
     DB.taReplyAt = 0;
     deliverTaReply();
   }, replyDelay);
-  setTimeout(() => { if (current === 'chat') showTyping(); }, typingDelay);
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(() => {
+    if (current === 'chat' && DB.taTypingUntil && Date.now() < DB.taTypingUntil) showTyping();
+  }, typingDelay);
 }
 function deliverTaReply() {
   const s = (DB.settings && DB.settings.chat) || {};
@@ -5055,7 +5069,8 @@ function deliverTaReply() {
   }
 }
 function showTyping() {
-  removeTyping();
+  clearTimeout(typingTimer);
+  typingEl?.remove();
   const sc = $('#chatScroll');
   typingEl = document.createElement('div');
   typingEl.className = 'bubble-row ta typing-row';
@@ -5064,6 +5079,8 @@ function showTyping() {
   sc.scrollTop = sc.scrollHeight;
 }
 function removeTyping() {
+  clearTimeout(typingTimer);
+  if (DB && DB.taTypingUntil) { DB.taTypingUntil = 0; saveDB(); }
   typingEl?.remove(); typingEl = null;
 }
 
@@ -5833,8 +5850,20 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 /* 页面从磁盘缓存恢复 / WebView 重新获得焦点时，继续未完成的回复 */
+function armTypingTimer() {
+  clearTimeout(typingTimer);
+  if (!DB || !DB.taTypingUntil) { removeTyping(); return; }
+  const left = DB.taTypingUntil - Date.now();
+  if (left <= 0) { if (!DB.taReplyAt) removeTyping(); return; }
+  typingTimer = setTimeout(() => {
+    if (!DB.taReplyAt) { removeTyping(); return; }
+    if (current === 'chat') showTyping();
+    else { renderTabs(); toast(`${DB.profile.ta.name} 正在输入…`); }
+  }, left);
+}
 function armPersistedReply() {
   if (!DB || !DB.taReplyAt) return;
+  armTypingTimer();
   clearTimeout(replyTimer);
   const left = DB.taReplyAt - Date.now();
   if (left <= 0) { pendingWatchdog(); return; }
@@ -5884,7 +5913,9 @@ function doProActive(kind) {
     /* 主动消息：到点直接说（短延迟模拟打字），仍走 taReplyAt 通道以便 watchdog 兜底补发 */
     const delay = 1200 + Math.random() * 2400;
     DB.taReplyAt = Date.now() + delay;
+    DB.taTypingUntil = DB.taReplyAt;
     saveDB();
+    armTypingTimer();
     clearTimeout(replyTimer);
     replyTimer = setTimeout(() => {
       if (!DB.taReplyAt) return;
