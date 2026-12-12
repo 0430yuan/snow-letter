@@ -3879,6 +3879,7 @@ function defaultDB() {
     topbarUI: { name: '', text: '', bgColor: '', bgImg: '' },
     taNext: { chat: 0, letter: 0, moments: 0 },
     taReplyAt: 0,
+    pendingSay: null,
     settings: { snow: true, glow: true },
     appearance: {
       tabIcons: { home: 'a', chat: 'a', moments: 'a', data: 'a' },
@@ -3955,6 +3956,7 @@ function loadDB() {
       if (!DB.taNext || typeof DB.taNext !== 'object') DB.taNext = { chat: 0, letter: 0, moments: 0 };
       ['chat', 'letter', 'moments'].forEach(k => { if (typeof DB.taNext[k] !== 'number') DB.taNext[k] = 0; });
       if (typeof DB.taReplyAt !== 'number') DB.taReplyAt = 0;
+      if (DB.pendingSay && (typeof DB.pendingSay.at !== 'number' || typeof DB.pendingSay.text !== 'string')) DB.pendingSay = null;
       /* 收藏夹兼容（v7）：collections/letters 旧数据迁入 favBox；结构校验 */
       if (!DB.favBox || typeof DB.favBox !== 'object') DB.favBox = dft.favBox;
       ['msg', 'img', 'letter'].forEach(k => {
@@ -4292,6 +4294,8 @@ function switchTab(name) {
   if (name === 'data') renderData();
   if (name === 'favs') renderFavs();
   if (name === 'divine') renderDivine();
+  // 切页时立即补发已经到期的回复，避免临时定时器被 WebView 冻结
+  setTimeout(pendingWatchdog, 0);
 }
 
 /* ---------------- 主页 ---------------- */
@@ -4999,8 +5003,18 @@ function scheduleTaReply() {
   /* 记录到期时间：页面切后台 setTimeout 被冻结时，由 watchdog 在回前台后补发 */
   DB.taReplyAt = Date.now() + replyDelay;
   saveDB();
+  clearTimeout(replyTimer);
   replyTimer = setTimeout(() => {
-    if (DB.taReplyAt && Date.now() < DB.taReplyAt - 1500) return; /* 已被 watchdog 处理 */
+    /* 系统定时器可能提前触发：保留原到期时间，不能直接丢弃这次回复 */
+    if (DB.taReplyAt && Date.now() < DB.taReplyAt) {
+      replyTimer = setTimeout(() => {
+        if (!DB.taReplyAt) return;
+        DB.taReplyAt = 0;
+        deliverTaReply();
+      }, Math.max(50, DB.taReplyAt - Date.now()));
+      return;
+    }
+    if (!DB.taReplyAt) return; /* 已由 watchdog 补发 */
     DB.taReplyAt = 0;
     deliverTaReply();
   }, replyDelay);
@@ -5011,11 +5025,13 @@ function deliverTaReply() {
   const minN = s.replyMinCount || 1;
   const maxN = s.replyMaxCount || 1;
   const n = minN + Math.floor(Math.random() * (maxN - minN + 1));
-  const phrases = (DB.phrases && DB.phrases.length) ? DB.phrases : MESSAGES.map((m, i) => ({ id: 'm' + i, text: m.t }));
-  if (!phrases.length) {
-    toast('字卡库是空的，先添加 TA 会说的话吧', '去添加', () => { openPhrasesModal(); });
-    return;
-  }
+  /* 字卡库允许为空：使用不写入字卡库的备用短句，不能因此中断回复 */
+  const phrases = (DB.phrases && DB.phrases.length) ? DB.phrases : [
+    { id: 'fallback1', text: '我在，慢慢说。' },
+    { id: 'fallback2', text: '听到你啦，想我了吗？' },
+    { id: 'fallback3', text: '好呀，我记住了。' },
+    { id: 'fallback4', text: '乖，我在听呢。' }
+  ];
   removeTyping();
   const pool = phrases.slice();
   const picks = [];
@@ -5032,6 +5048,10 @@ function deliverTaReply() {
     if (navigator.vibrate) navigator.vibrate(10);
   } else {
     DB.unread++; saveDB(); renderTabs();
+    toast(`${DB.profile.ta.name} 回复了`, '查看', () => {
+      $$('.modal-mask.show').forEach(m => m.classList.remove('show'));
+      switchTab('chat');
+    });
   }
 }
 function showTyping() {
@@ -5137,23 +5157,30 @@ function taSay(id) {
   const ph = DB.phrases.find(p => p.id === id);
   if (!ph) return;
   ph.used = (ph.used || 0) + 1;
+  const delay = 900 + Math.random() * 700;
+  DB.pendingSay = { text: ph.text, at: Date.now() + delay };
   saveDB(); renderPhrases();
   closeModal('#modalPhrases');
+  if (current === 'chat') showTyping();
+  setTimeout(deliverPendingSay, delay);
+}
+function deliverPendingSay() {
+  const pending = DB.pendingSay;
+  if (!pending || Date.now() < pending.at) return;
+  DB.pendingSay = null;
+  removeTyping();
+  pushChat({ from: 'ta', text: pending.text, ts: Date.now() });
+  DB.stats.msgsRecv++;
   if (current === 'chat') {
-    showTyping();
-    setTimeout(() => {
-      removeTyping();
-      pushChat({ from: 'ta', text: ph.text, ts: Date.now() });
-      DB.stats.msgsRecv++;
-      saveDB(); renderChat(); scrollChatBottom();
-      if (navigator.vibrate) navigator.vibrate(10);
-    }, 900 + Math.random() * 700);
+    saveDB(); renderChat(); scrollChatBottom();
+    if (navigator.vibrate) navigator.vibrate(10);
   } else {
-    pushChat({ from: 'ta', text: ph.text, ts: Date.now() });
-    DB.stats.msgsRecv++;
     DB.unread++;
     saveDB(); renderTabs();
-    toast(`${DB.profile.ta.name} 说了一句悄悄话`);
+    toast(`${DB.profile.ta.name} 回复了`, '查看', () => {
+      $$('.modal-mask.show').forEach(m => m.classList.remove('show'));
+      switchTab('chat');
+    });
   }
 }
 function openPhrasesModal() {
@@ -5781,6 +5808,10 @@ function pendingWatchdog() {
       DB.taReplyAt = 0; dirty = true;
       deliverTaReply();
     }
+    if (DB.pendingSay && now >= DB.pendingSay.at) {
+      dirty = true;
+      deliverPendingSay();
+    }
   } catch (e) {}
   ['chat', 'letter', 'moments'].forEach(k => {
     try {
@@ -5795,13 +5826,31 @@ function pendingWatchdog() {
   if (dirty) saveDB();
 }
 setInterval(pendingWatchdog, 2500);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(pendingWatchdog, 400); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    armPersistedReply();
+    setTimeout(pendingWatchdog, 0);
+  }
+});
+/* 页面从磁盘缓存恢复 / WebView 重新获得焦点时，继续未完成的回复 */
+function armPersistedReply() {
+  if (!DB || !DB.taReplyAt) return;
+  clearTimeout(replyTimer);
+  const left = DB.taReplyAt - Date.now();
+  if (left <= 0) { pendingWatchdog(); return; }
+  replyTimer = setTimeout(() => {
+    if (!DB.taReplyAt) return;
+    DB.taReplyAt = 0;
+    deliverTaReply();
+  }, left);
+}
 /* 双保险：回前台事件不可靠时，点一下屏幕 / 窗口聚焦也触发一次补发（节流 1.2s） */
 let _wdLastKick = 0;
 function kickWatchdog() {
   const n = Date.now();
   if (n - _wdLastKick < 1200) return;
   _wdLastKick = n;
+  armPersistedReply();
   setTimeout(pendingWatchdog, 60);
 }
 window.addEventListener('focus', kickWatchdog, { passive: true });
@@ -5836,8 +5885,17 @@ function doProActive(kind) {
     const delay = 1200 + Math.random() * 2400;
     DB.taReplyAt = Date.now() + delay;
     saveDB();
-    setTimeout(() => {
-      if (DB.taReplyAt && Date.now() < DB.taReplyAt - 1500) return;
+    clearTimeout(replyTimer);
+    replyTimer = setTimeout(() => {
+      if (!DB.taReplyAt) return;
+      if (Date.now() < DB.taReplyAt) {
+        replyTimer = setTimeout(() => {
+          if (!DB.taReplyAt) return;
+          DB.taReplyAt = 0;
+          deliverTaReply();
+        }, Math.max(50, DB.taReplyAt - Date.now()));
+        return;
+      }
       DB.taReplyAt = 0;
       deliverTaReply();
     }, delay);
@@ -6793,21 +6851,21 @@ function wsTaSpinWheels() {
   const now = Date.now();
   let changed = false;
   DB.chats.forEach(m => {
-    if (m.kind === 'wheel' && m.from === 'me' && !m.data.result && m.data.spun == null) {
+    if (m.kind !== 'wheel' || m.from !== 'me' || m.data.result || m.data.spun) return;
+    if (!m.data.spinAt) {
+      m.data.spinAt = now + 8000 + Math.random() * 50000;
       m.data.spun = false;
       changed = true;
-      setTimeout(() => {
-        try {
-          const opts = m.data.opts;
-          m.data.result = opts[Math.floor(Math.random() * opts.length)];
-          m.data.spun = true;
-          saveDB();
-          if (current === 'chat') renderChat();
-          toast(`TA 转出了：${m.data.result}`);
-          setTimeout(() => { try { pushChat({ from: 'ta', text: pick((DB.phrases && DB.phrases.length) ? DB.phrases.map(p => p.text) : ['就它了！']).slice(0, 30), ts: Date.now() }); saveDB(); wsNotifyTa(); } catch (e) {} }, 1500 + Math.random() * 2500);
-        } catch (e) {}
-      }, 8000 + Math.random() * 50000);
+      return;
     }
+    if (now < m.data.spinAt) return;
+    const opts = m.data.opts;
+    m.data.result = opts[Math.floor(Math.random() * opts.length)];
+    m.data.spun = true;
+    m.data.spinAt = 0;
+    changed = true;
+    if (current === 'chat') renderChat();
+    toast(`TA 转出了：${m.data.result}`);
   });
   if (changed) saveDB();
 }
